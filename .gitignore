@@ -1,0 +1,3 @@
+# Request logs: requests.jsonl holds document text
+claude-docs-api/
+__pycache__/
