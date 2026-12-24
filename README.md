@@ -1,7 +1,8 @@
 # claude-docs-mcp
 
-Two standard-library Python 3 scripts for Claude Docs, the documents on claude.ai. macOS only: the
-login is read from the Keychain.
+Tools for Claude Docs, the documents on claude.ai, and a gateway that puts several local MCP servers
+behind one. macOS only: the Claude login is read from the Keychain. The two `claude_docs_*.py`
+scripts need only Python 3; `gateway.py` runs with [uv](https://docs.astral.sh/uv/).
 
 > Unofficial. This relies on undocumented Anthropic routes that can change without notice.
 
@@ -37,6 +38,33 @@ python3 claude_docs_sync.py "Doc title, link or id" OUT_DIR [--interval 10] [--o
 Sync is one-way. A file you edited locally is kept as `NAME.local-TIME.md` before it is replaced.
 Use one folder per Doc.
 
+## Gateway to several local servers
+
+For Gemini web I run [agentgateway](https://github.com/agentgateway/agentgateway) instead, set up in
+`home-manager-config/mcp-gateway.nix` in the yondesktop repo. `gateway.py` is the earlier version; it
+can also hide login codes in tool results, which agentgateway can't do without a separate service.
+
+`gateway.py` combines the servers in `gateway.toml` (start from `gateway.example.toml`). Only the
+tools listed there are shown or callable, named `SERVER_TOOL`. Resources and prompts are not exposed.
+
+```sh
+uv run gateway.py          # stdio, for apps on this computer
+uv run gateway.py --http   # http://127.0.0.1:8765/mcp, for a Cloudflare Tunnel
+```
+
+`--http` won't start without `hostname` and `[cloudflare_access]`. Every request must carry a
+`Cf-Access-Jwt-Assertion` signed by your Access team, for your application, unexpired, and for a
+listed email. In Cloudflare:
+
+1. Create a tunnel whose public hostname points to `http://127.0.0.1:8765`.
+2. Protect the **whole hostname** with an Access application that allows only your email. Copy its
+   AUD tag to `audience`.
+3. Turn on Managed OAuth. Allow only your client's redirect URI; leave localhost and loopback off.
+
+`hide_login_codes` replaces numbers that look like one-time codes. It is a pattern match that will
+miss some, such as codes with letters. Anyone can text you, so treat message text as untrusted: don't
+list tools that send messages or change documents for a web client.
+
 ## How it connects
 
 1. Read Claude Code's OAuth token from the Keychain. It is never refreshed, printed or stored; when
@@ -52,7 +80,7 @@ The token is sent only to those two hosts.
 ## Tests
 
 ```sh
-python3 -m unittest discover tests
+uv run python -m unittest discover tests
 ```
 
-They run offline against a fake server.
+They run offline against fake servers. Without uv, the gateway's tests are skipped.

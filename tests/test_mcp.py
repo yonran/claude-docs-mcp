@@ -121,6 +121,7 @@ class ProxyTest(unittest.TestCase):
     def test_bad_sync_arguments_are_tool_errors(self):
         out = self.send(call(1, "sync_to_markdown", doc="budget", out_dir="relative"), call(2, "sync_to_markdown"))
         self.assertTrue(out[1]["result"]["isError"] and out[2]["result"]["isError"])
+        self.assertEqual(out[1]["result"]["resultType"], "complete")
 
     def test_the_record_has_no_credentials(self):
         self.send(call(1, "read"), call(2, "broken"), call(3, "list_docs"))

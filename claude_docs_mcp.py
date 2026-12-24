@@ -360,6 +360,7 @@ class Server:
                 except (cds.SyncError, OSError, KeyError, ValueError, SystemExit) as e:
                     text, bad = f"{type(e).__name__}: {e}", True
                 self.send({"jsonrpc": "2.0", "id": mid, "result": {
+                    "resultType": "complete",  # required by the 2026-07-28 protocol, ignored before it
                     "content": [{"type": "text", "text": text}], "isError": bad}})
                 return
             replies = self.up.initialize(msg) if method == "initialize" else self.up.post(msg)

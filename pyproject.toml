@@ -1,0 +1,10 @@
+[project]
+name = "claude-docs-mcp"
+version = "0.1.0"
+description = "Claude Docs MCP proxy and Markdown sync, and a gateway to several local MCP servers"
+requires-python = ">=3.11"
+# Only gateway.py needs these; the claude_docs_*.py scripts use the standard library.
+dependencies = ["fastmcp==4.2.9", "pyjwt[crypto]>=2.10"]
+
+[tool.uv]
+package = false
