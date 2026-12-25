@@ -50,9 +50,16 @@ class FakeNetwork:
         elif self.first_session_ended and req.get_header("Mcp-session-id") == "s1":
             fail(404, b"gone")
         elif msg["method"] == "tools/list":
-            result = {"tools": [{"name": "read", "description": "Read", "inputSchema": {"type": "object"}}]}
+            result = {"tools": [{"name": "read", "description": "Read", "inputSchema": {"type": "object"}},
+                                {"name": "update", "inputSchema": {"type": "object"}}]}
         elif msg["params"]["name"] == "broken":
             fail(400, b'{"error": "bad"}')
+        elif msg["params"]["name"] == "update":
+            args = msg["params"]["arguments"]
+            assert "session_uri" not in args
+            ack = {"verdict": args["verdict"], "rev": 7, "xml": "PRIVATE TEXT", **args.get("extra", {})}
+            result = {"content": [{"type": "text", "text": "a notice\n" + json.dumps(ack)}],
+                      "_meta": {"anthropic/docsTarget": {"docs": ["d1"]}}}
         else:
             result = {"content": [{"type": "text", "text": json.dumps({
                 "verdict": "allow", "note": "PRIVATE TEXT", "uploadToken": "UPLOADSECRET",
@@ -98,7 +105,9 @@ class ProxyTest(unittest.TestCase):
 
     def test_forwards_and_adds_tools(self):
         out = self.send({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, call(2, "read"), call(3, "broken"))
-        self.assertEqual([t["name"] for t in out[1]["result"]["tools"]], ["read", "list_docs", "sync_to_markdown"])
+        self.assertEqual([t["name"] for t in out[1]["result"]["tools"]], ["read", "update", "list_docs", "sync_to_markdown"])
+        self.assertEqual(["session_uri" in t["inputSchema"].get("properties", {}) for t in out[1]["result"]["tools"]],
+                         [False, True, False, False])
         self.assertIn("PRIVATE TEXT", out[2]["result"]["content"][0]["text"])
         self.assertIn("HTTP 400", out[3]["error"]["message"])
 
@@ -122,6 +131,21 @@ class ProxyTest(unittest.TestCase):
         out = self.send(call(1, "sync_to_markdown", doc="budget", out_dir="relative"), call(2, "sync_to_markdown"))
         self.assertTrue(out[1]["result"]["isError"] and out[2]["result"]["isError"])
         self.assertEqual(out[1]["result"]["resultType"], "complete")
+
+    def test_edits_are_logged_with_their_session(self):
+        uri = "https://claude.ai/code/session_x"
+        self.server.up.init = {"params": {"clientInfo": {"name": "Gemini"}}}
+        agy = call(4, "update", verdict="allow")
+        agy["params"]["_meta"] = {"io.modelcontextprotocol/clientInfo": {"name": "agy"},
+                                  "antigravity.google/conversation_id": "c1"}
+        for m in (call(1, "update", verdict="allow", session_uri=uri), call(2, "update", verdict="deny"),
+                  call(3, "update", verdict="allow", extra={"replayed": True}), agy):
+            self.assertIn("result", self.send(m)[m["id"]])
+        text = (self.dir / "edits.jsonl").read_text()
+        self.assertNotIn("PRIVATE TEXT", text)
+        self.assertEqual([(e["app"], e["session_uri"], e["conversation_id"], e["docs"], e["rev"])
+                          for e in map(json.loads, text.splitlines())],
+                         [("Gemini", uri, None, ["d1"], 7), ("agy", None, "c1", ["d1"], 7)])
 
     def test_the_record_has_no_credentials(self):
         self.send(call(1, "read"), call(2, "broken"), call(3, "list_docs"))

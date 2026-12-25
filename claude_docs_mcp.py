@@ -10,6 +10,8 @@ this makes is recorded in DIR (default: claude-docs-api/ beside this file):
                      Holds document text. Credentials are removed.
     API.md           reference generated from that log: field names and types
                      only, plus the tools' own descriptions. No document text.
+    edits.jsonl      one line per successful edit: which app and session made
+                     it, and the doc version it produced. No document text.
 
 Two tools are added to the connector's own, both from claude_docs_sync.py:
 list_docs and sync_to_markdown.
@@ -64,6 +66,14 @@ SYNC_TOOL = {
             "out_dir": {"type": "string", "description": "Absolute path of the folder to write to"}},
         "required": ["doc", "out_dir"]},
 }
+
+EDIT_TOOLS = {"create", "update", "delete", "batch"}
+SESSION_URI = {
+    "type": "string",
+    "description": "Link to the conversation or session making this edit, e.g. "
+                   "https://claude.ai/code/session_... or https://gemini.google.com/app/... "
+                   "Set it whenever you know the real link; never guess one. Kept in a log on the "
+                   "user's computer, not in the doc."}
 
 
 # ---- recording -------------------------------------------------------------
@@ -142,18 +152,26 @@ class Recorder:
     def __init__(self, folder):
         folder.mkdir(parents=True, exist_ok=True)
         self.log, self.doc = folder / "requests.jsonl", folder / "API.md"
+        self.edits = folder / "edits.jsonl"
         self.lock = threading.Lock()
         self.offset, self.groups, self.tools = 0, {}, {}
 
+    @staticmethod
+    def append(path, entry):
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            os.write(fd, (json.dumps(entry, ensure_ascii=False) + "\n").encode())
+        finally:
+            os.close(fd)
+
     def add(self, entry):
-        line = (json.dumps(entry, ensure_ascii=False) + "\n").encode()
         with self.lock:
-            fd = os.open(self.log, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-            try:
-                os.write(fd, line)
-            finally:
-                os.close(fd)
+            self.append(self.log, entry)
             self.refresh()
+
+    def add_edit(self, entry):
+        with self.lock:
+            self.append(self.edits, entry)
 
     def refresh(self):
         """Read what was appended, by this process or another, and rewrite API.md."""
@@ -268,6 +286,28 @@ def record(url, headers, body, status, reply_headers, text, failure, start, ms):
         "tools": tools})
 
 
+def record_edit(msg, session_uri, client, replies):
+    """Log who made an edit, by the doc version it produced. Refusals and replays are skipped."""
+    params = msg["params"]
+    args, meta = params.get("arguments") or {}, params.get("_meta") or {}
+    result = next((r["result"] for r in replies if isinstance(r.get("result"), dict)), {})
+    ack = {}
+    for block in result.get("content") or []:
+        text = block.get("text") or ""
+        if '{"verdict"' in text:
+            ack, _ = json.JSONDecoder().raw_decode(text[text.index('{"verdict"'):])
+            break
+    if result.get("isError") or ack.get("verdict") != "allow" or ack.get("replayed"):
+        return
+    target = (result.get("_meta") or {}).get("anthropic/docsTarget") or {}
+    client = meta.get("io.modelcontextprotocol/clientInfo") or client or {}
+    RECORDER.add_edit({
+        "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "app": client.get("name"),
+        "session_uri": session_uri, "conversation_id": meta.get("antigravity.google/conversation_id"),
+        "tool": params["name"], "docs": target.get("docs") or [(args.get("container") or {}).get("id")],
+        "ref": args.get("ref"), "rev": ack.get("rev")})
+
+
 # ---- proxying --------------------------------------------------------------
 
 class Upstream:
@@ -363,13 +403,25 @@ class Server:
                     "resultType": "complete",  # required by the 2026-07-28 protocol, ignored before it
                     "content": [{"type": "text", "text": text}], "isError": bad}})
                 return
+            edit, session_uri = method == "tools/call" and msg["params"].get("name") in EDIT_TOOLS, None
+            if edit:  # ours, not the connector's: it refuses arguments it doesn't know
+                session_uri = (msg["params"].get("arguments") or {}).pop("session_uri", None)
             replies = self.up.initialize(msg) if method == "initialize" else self.up.post(msg)
+            if edit:
+                try:
+                    record_edit(msg, session_uri, (self.up.init or {}).get("params", {}).get("clientInfo"),
+                                replies)
+                except Exception as e:  # the edit has landed: never report it as failed
+                    cds.log(f"could not record an edit: {type(e).__name__}: {e}")
             answered = False
             for r in replies:
                 result = r.get("result")
-                if method == "tools/list" and isinstance(result, dict) and "tools" in result \
-                        and not result.get("nextCursor"):
-                    result["tools"] += [t for t, _ in LOCAL_TOOLS.values()]
+                if method == "tools/list" and isinstance(result, dict) and "tools" in result:
+                    for t in result["tools"]:
+                        if t["name"] in EDIT_TOOLS:
+                            t["inputSchema"].setdefault("properties", {})["session_uri"] = SESSION_URI
+                    if not result.get("nextCursor"):
+                        result["tools"] += [t for t, _ in LOCAL_TOOLS.values()]
                 answered = answered or (mid is not None and r.get("id") == mid)
                 self.send(r)
             if mid is not None and method and not answered:

@@ -25,6 +25,12 @@ It writes to `claude-docs-api/` (change it with `--log-dir`), which git ignores:
 - `API.md`: a reference generated from observed traffic, with field names and types but no document text
 - `requests.jsonl`: every request and reply. Credentials are removed, but it **contains document text**,
   and it grows without limit
+- `edits.jsonl`: one line per successful edit made through this server: app, session link, doc and version
+  (`rev`, which `read` accepts as `atRev`). No document text
+
+Docs itself has no field for this, so the proxy adds an optional `session_uri` argument to the edit tools and
+removes it before forwarding. The app's model fills it in, so it can be missing or wrong. `agy` also sends its
+conversation id, which is logged as `conversation_id`.
 
 ## Continuous sync
 
